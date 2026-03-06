@@ -1,7 +1,94 @@
 import 'dart:ui' as ui;
 import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:audioplayers/audioplayers.dart';
 
+// ─────────────────────────────────────────
+//  SOUND SERVICE  (no asset files needed)
+// ─────────────────────────────────────────
+
+/// Generates a raw PCM WAV in memory and plays it via audioplayers.
+class SoundService {
+  static final AudioPlayer _player = AudioPlayer();
+
+  /// Short single beep  → warning at 3 s left
+  static Future<void> playWarningBeep() => _playTone(
+        frequency: 880,
+        durationMs: 180,
+        volume: 0.9,
+      );
+
+  /// Double beep  → phase end (round over / rest over)
+  static Future<void> playPhaseEnd() async {
+    await _playTone(frequency: 660, durationMs: 150, volume: 1.0);
+    await Future.delayed(const Duration(milliseconds: 120));
+    await _playTone(frequency: 880, durationMs: 300, volume: 1.0);
+  }
+
+  /// Triple beep  → session complete
+  static Future<void> playDone() async {
+    for (int i = 0; i < 3; i++) {
+      await _playTone(frequency: 1047, durationMs: 200, volume: 1.0);
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  static Future<void> _playTone({
+    required double frequency,
+    required int durationMs,
+    required double volume,
+  }) async {
+    final bytes = _buildWav(frequency: frequency, durationMs: durationMs);
+    await _player.setVolume(volume);
+    await _player.play(BytesSource(bytes));
+  }
+
+  /// Builds a minimal mono 44100 Hz 16-bit PCM WAV in memory.
+  static Uint8List _buildWav({
+    required double frequency,
+    required int durationMs,
+    int sampleRate = 44100,
+  }) {
+    final numSamples = (sampleRate * durationMs / 1000).round();
+    final dataSize = numSamples * 2; // 16-bit = 2 bytes per sample
+
+    final buffer = ByteData(44 + dataSize);
+
+    // --- RIFF header ---
+    void writeStr(int offset, String s) {
+      for (int i = 0; i < s.length; i++) {
+        buffer.setUint8(offset + i, s.codeUnitAt(i));
+      }
+    }
+
+    writeStr(0, 'RIFF');
+    buffer.setUint32(4, 36 + dataSize, Endian.little);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    buffer.setUint32(16, 16, Endian.little); // chunk size
+    buffer.setUint16(20, 1, Endian.little);  // PCM
+    buffer.setUint16(22, 1, Endian.little);  // mono
+    buffer.setUint32(24, sampleRate, Endian.little);
+    buffer.setUint32(28, sampleRate * 2, Endian.little); // byte rate
+    buffer.setUint16(32, 2, Endian.little);  // block align
+    buffer.setUint16(34, 16, Endian.little); // bits per sample
+    writeStr(36, 'data');
+    buffer.setUint32(40, dataSize, Endian.little);
+
+    // --- PCM samples (sine wave with fade-out) ---
+    for (int i = 0; i < numSamples; i++) {
+      final t = i / sampleRate;
+      final fade = 1.0 - (i / numSamples); // linear fade out
+      final sample = (sin(2 * pi * frequency * t) * fade * 32767).round();
+      buffer.setInt16(44 + i * 2, sample.clamp(-32768, 32767), Endian.little);
+    }
+
+    return buffer.buffer.asUint8List();
+  }
+}
 void main() {
   runApp(const BoxingTimerApp());
 }
@@ -41,7 +128,7 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupScreenState extends State<SetupScreen> {
-  int _rounds = 3;
+  int _rounds = 7;
   int _roundMinutes = 3;
   int _roundSeconds = 0;
   int _restMinutes = 1;
@@ -79,6 +166,7 @@ class _SetupScreenState extends State<SetupScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              // Header
               const _BoxingGloveIcon(),
               const SizedBox(height: 12),
               const Text(
@@ -101,6 +189,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
               const SizedBox(height: 40),
 
+              // Rounds
               _SectionCard(
                 title: 'NUMBER OF ROUNDS',
                 icon: Icons.repeat,
@@ -113,6 +202,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
               const SizedBox(height: 20),
 
+              // Round time
               _SectionCard(
                 title: 'ROUND TIME',
                 icon: Icons.sports_mma,
@@ -127,6 +217,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
               const SizedBox(height: 20),
 
+              // Rest time
               _SectionCard(
                 title: 'REST TIME',
                 icon: Icons.self_improvement,
@@ -141,6 +232,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
               const SizedBox(height: 40),
 
+              // Summary
               _SummaryRow(
                 rounds: _rounds,
                 roundDuration: Duration(minutes: _roundMinutes, seconds: _roundSeconds),
@@ -148,6 +240,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
               const SizedBox(height: 32),
 
+              // Start Button
               SizedBox(
                 width: double.infinity,
                 height: 60,
@@ -160,7 +253,7 @@ class _SetupScreenState extends State<SetupScreen> {
                       borderRadius: BorderRadius.circular(16),
                     ),
                     elevation: 8,
-                    shadowColor: const Color(0xFFE53935).withValues(alpha: 0.5),
+                    shadowColor: const Color(0xFFE53935).withOpacity(0.5),
                   ),
                   child: const Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -213,7 +306,7 @@ class _TrainingScreenState extends State<TrainingScreen>
   late Timer _timer;
   int _currentRound = 1;
   Phase _phase = Phase.ready;
-  int _secondsLeft = 3;
+  int _secondsLeft = 3; // 3-second countdown before first round
   bool _running = false;
 
   late AnimationController _pulseController;
@@ -242,6 +335,11 @@ class _TrainingScreenState extends State<TrainingScreen>
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_secondsLeft > 1) {
         setState(() => _secondsLeft--);
+        // Warning beeps at 3, 2, 1 seconds left (only during round/rest)
+        if (_secondsLeft <= 3 && (_phase == Phase.round || _phase == Phase.rest)) {
+          HapticFeedback.mediumImpact();
+          SoundService.playWarningBeep();
+        }
       } else {
         _advancePhase();
       }
@@ -259,25 +357,35 @@ class _TrainingScreenState extends State<TrainingScreen>
         case Phase.ready:
           _phase = Phase.round;
           _secondsLeft = widget.roundDuration.inSeconds;
+          SoundService.playPhaseEnd();
+          HapticFeedback.heavyImpact();
           break;
         case Phase.round:
           if (_currentRound >= widget.rounds) {
             _phase = Phase.done;
             _timer.cancel();
             _running = false;
+            SoundService.playDone();
+            HapticFeedback.heavyImpact();
           } else if (widget.restDuration.inSeconds > 0) {
             _phase = Phase.rest;
             _secondsLeft = widget.restDuration.inSeconds;
+            SoundService.playPhaseEnd();
+            HapticFeedback.heavyImpact();
           } else {
             _currentRound++;
             _phase = Phase.round;
             _secondsLeft = widget.roundDuration.inSeconds;
+            SoundService.playPhaseEnd();
+            HapticFeedback.heavyImpact();
           }
           break;
         case Phase.rest:
           _currentRound++;
           _phase = Phase.round;
           _secondsLeft = widget.roundDuration.inSeconds;
+          SoundService.playPhaseEnd();
+          HapticFeedback.heavyImpact();
           break;
         case Phase.done:
           break;
@@ -297,19 +405,27 @@ class _TrainingScreenState extends State<TrainingScreen>
 
   String get _phaseLabel {
     switch (_phase) {
-      case Phase.ready: return 'GET READY';
-      case Phase.round: return 'ROUND $_currentRound';
-      case Phase.rest:  return 'REST';
-      case Phase.done:  return 'DONE!';
+      case Phase.ready:
+        return 'GET READY';
+      case Phase.round:
+        return 'ROUND $_currentRound';
+      case Phase.rest:
+        return 'REST';
+      case Phase.done:
+        return 'DONE!';
     }
   }
 
   Color get _phaseColor {
     switch (_phase) {
-      case Phase.ready: return const Color(0xFFFFC107);
-      case Phase.round: return const Color(0xFFE53935);
-      case Phase.rest:  return const Color(0xFF00ACC1);
-      case Phase.done:  return const Color(0xFF66BB6A);
+      case Phase.ready:
+        return const Color(0xFFFFC107);
+      case Phase.round:
+        return const Color(0xFFE53935);
+      case Phase.rest:
+        return const Color(0xFF00ACC1);
+      case Phase.done:
+        return const Color(0xFF66BB6A);
     }
   }
 
@@ -321,8 +437,12 @@ class _TrainingScreenState extends State<TrainingScreen>
 
   double get _progress {
     if (_phase == Phase.ready) return _secondsLeft / 3;
-    if (_phase == Phase.round) return _secondsLeft / widget.roundDuration.inSeconds;
-    if (_phase == Phase.rest)  return _secondsLeft / widget.restDuration.inSeconds;
+    if (_phase == Phase.round) {
+      return _secondsLeft / widget.roundDuration.inSeconds;
+    }
+    if (_phase == Phase.rest) {
+      return _secondsLeft / widget.restDuration.inSeconds;
+    }
     return 1.0;
   }
 
@@ -342,13 +462,18 @@ class _TrainingScreenState extends State<TrainingScreen>
         ),
         title: Text(
           'TRAINING SESSION',
-          style: TextStyle(color: Colors.grey[400], fontSize: 14, letterSpacing: 2),
+          style: TextStyle(
+            color: Colors.grey[400],
+            fontSize: 14,
+            letterSpacing: 2,
+          ),
         ),
         centerTitle: true,
       ),
       body: SafeArea(
         child: Column(
           children: [
+            // Round progress dots
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: _RoundDots(
@@ -357,10 +482,12 @@ class _TrainingScreenState extends State<TrainingScreen>
                 phase: _phase,
               ),
             ),
+
             Expanded(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
+                  // Phase Label
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 300),
                     child: Text(
@@ -375,6 +502,8 @@ class _TrainingScreenState extends State<TrainingScreen>
                     ),
                   ),
                   const SizedBox(height: 40),
+
+                  // Big circular timer
                   ScaleTransition(
                     scale: _running && _phase == Phase.round
                         ? _pulseAnimation
@@ -383,7 +512,8 @@ class _TrainingScreenState extends State<TrainingScreen>
                       progress: _phase == Phase.done ? 1.0 : _progress,
                       color: _phaseColor,
                       child: _phase == Phase.done
-                          ? const Icon(Icons.emoji_events, size: 72, color: Color(0xFF66BB6A))
+                          ? const Icon(Icons.emoji_events,
+                              size: 72, color: Color(0xFF66BB6A))
                           : Text(
                               _phase == Phase.ready
                                   ? _secondsLeft.toString()
@@ -398,10 +528,13 @@ class _TrainingScreenState extends State<TrainingScreen>
                     ),
                   ),
                   const SizedBox(height: 48),
+
+                  // Controls
                   if (_phase != Phase.done) ...[
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
+                        // Reset
                         _CircleButton(
                           icon: Icons.refresh_rounded,
                           color: Colors.grey[800]!,
@@ -409,20 +542,26 @@ class _TrainingScreenState extends State<TrainingScreen>
                           size: 56,
                         ),
                         const SizedBox(width: 24),
+                        // Play/Pause
                         _CircleButton(
-                          icon: _running ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                          icon: _running
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
                           color: _phaseColor,
                           onTap: _running ? _pauseTimer : _startTimer,
                           size: 80,
                         ),
                         const SizedBox(width: 24),
+                        // Skip
                         _CircleButton(
                           icon: Icons.skip_next_rounded,
                           color: Colors.grey[800]!,
                           onTap: () {
                             if (_running) _timer.cancel();
                             _advancePhase();
-                            if (_running && _phase != Phase.done) _startTimer();
+                            if (_running && _phase != Phase.done) {
+                              _startTimer();
+                            }
                           },
                           size: 56,
                         ),
@@ -433,7 +572,11 @@ class _TrainingScreenState extends State<TrainingScreen>
                       children: [
                         const Text(
                           'Great work, Champion! 🥊',
-                          style: TextStyle(fontSize: 20, color: Colors.white, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            fontSize: 20,
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                         const SizedBox(height: 24),
                         ElevatedButton.icon(
@@ -443,9 +586,16 @@ class _TrainingScreenState extends State<TrainingScreen>
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFFE53935),
                             foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 14),
-                            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 2),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 32, vertical: 14),
+                            textStyle: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 2,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
                           ),
                         ),
                       ],
@@ -454,13 +604,19 @@ class _TrainingScreenState extends State<TrainingScreen>
                 ],
               ),
             ),
+
+            // Bottom info bar
             if (_phase == Phase.round || _phase == Phase.rest)
               Padding(
                 padding: const EdgeInsets.all(20),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _InfoChip(label: 'ROUND', value: '$_currentRound / ${widget.rounds}', color: const Color(0xFFE53935)),
+                    _InfoChip(
+                      label: 'ROUND',
+                      value: '$_currentRound / ${widget.rounds}',
+                      color: const Color(0xFFE53935),
+                    ),
                     _InfoChip(
                       label: 'NEXT',
                       value: _phase == Phase.round
@@ -484,15 +640,19 @@ class _TrainingScreenState extends State<TrainingScreen>
 
 class _BoxingGloveIcon extends StatelessWidget {
   const _BoxingGloveIcon();
+
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 72, height: 72,
+      width: 72,
+      height: 72,
       decoration: BoxDecoration(
-        color: const Color(0xFFE53935).withValues(alpha: 0.15),
+        color: const Color(0xFFE53935).withOpacity(0.15),
         shape: BoxShape.circle,
       ),
-      child: const Center(child: Text('🥊', style: TextStyle(fontSize: 36))),
+      child: const Center(
+        child: Text('🥊', style: TextStyle(fontSize: 36)),
+      ),
     );
   }
 }
@@ -517,16 +677,26 @@ class _SectionCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFF1E1E1E),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        border: Border.all(color: Colors.white.withOpacity(0.06)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Icon(icon, color: accentColor, size: 18),
-            const SizedBox(width: 8),
-            Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accentColor, letterSpacing: 2)),
-          ]),
+          Row(
+            children: [
+              Icon(icon, color: accentColor, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: accentColor,
+                  letterSpacing: 2,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 16),
           child,
         ],
@@ -536,36 +706,63 @@ class _SectionCard extends StatelessWidget {
 }
 
 class _RoundPicker extends StatelessWidget {
-  final int value, min, max;
+  final int value;
+  final int min;
+  final int max;
   final ValueChanged<int> onChanged;
 
-  const _RoundPicker({required this.value, required this.min, required this.max, required this.onChanged});
+  const _RoundPicker({
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        _StepButton(icon: Icons.remove, onTap: value > min ? () => onChanged(value - 1) : null),
+        _StepButton(
+          icon: Icons.remove,
+          onTap: value > min ? () => onChanged(value - 1) : null,
+        ),
         const SizedBox(width: 24),
-        Text('$value', style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w900, color: Colors.white)),
+        Text(
+          '$value',
+          style: const TextStyle(
+            fontSize: 48,
+            fontWeight: FontWeight.w900,
+            color: Colors.white,
+          ),
+        ),
         const SizedBox(width: 8),
-        Text(value == 1 ? 'round' : 'rounds', style: TextStyle(color: Colors.grey[500], fontSize: 16)),
+        Text(
+          value == 1 ? 'round' : 'rounds',
+          style: TextStyle(color: Colors.grey[500], fontSize: 16),
+        ),
         const SizedBox(width: 24),
-        _StepButton(icon: Icons.add, onTap: value < max ? () => onChanged(value + 1) : null),
+        _StepButton(
+          icon: Icons.add,
+          onTap: value < max ? () => onChanged(value + 1) : null,
+        ),
       ],
     );
   }
 }
 
 class _TimePicker extends StatelessWidget {
-  final int minutes, seconds;
-  final ValueChanged<int> onMinutesChanged, onSecondsChanged;
+  final int minutes;
+  final int seconds;
+  final ValueChanged<int> onMinutesChanged;
+  final ValueChanged<int> onSecondsChanged;
   final Color accentColor;
 
   const _TimePicker({
-    required this.minutes, required this.seconds,
-    required this.onMinutesChanged, required this.onSecondsChanged,
+    required this.minutes,
+    required this.seconds,
+    required this.onMinutesChanged,
+    required this.onSecondsChanged,
     required this.accentColor,
   });
 
@@ -574,12 +771,31 @@ class _TimePicker extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        _TimeUnit(label: 'MIN', value: minutes, max: 59, onChanged: onMinutesChanged, accentColor: accentColor),
+        _TimeUnit(
+          label: 'MIN',
+          value: minutes,
+          max: 59,
+          onChanged: onMinutesChanged,
+          accentColor: accentColor,
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(':', style: TextStyle(fontSize: 40, fontWeight: FontWeight.bold, color: accentColor)),
+          child: Text(
+            ':',
+            style: TextStyle(
+              fontSize: 40,
+              fontWeight: FontWeight.bold,
+              color: accentColor,
+            ),
+          ),
         ),
-        _TimeUnit(label: 'SEC', value: seconds, max: 59, onChanged: onSecondsChanged, accentColor: accentColor),
+        _TimeUnit(
+          label: 'SEC',
+          value: seconds,
+          max: 59,
+          onChanged: onSecondsChanged,
+          accentColor: accentColor,
+        ),
       ],
     );
   }
@@ -587,25 +803,54 @@ class _TimePicker extends StatelessWidget {
 
 class _TimeUnit extends StatelessWidget {
   final String label;
-  final int value, max;
+  final int value;
+  final int max;
   final ValueChanged<int> onChanged;
   final Color accentColor;
 
-  const _TimeUnit({required this.label, required this.value, required this.max, required this.onChanged, required this.accentColor});
+  const _TimeUnit({
+    required this.label,
+    required this.value,
+    required this.max,
+    required this.onChanged,
+    required this.accentColor,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _StepButton(icon: Icons.keyboard_arrow_up, onTap: value < max ? () => onChanged(value + 1) : null, color: accentColor),
+        _StepButton(
+          icon: Icons.keyboard_arrow_up,
+          onTap: value < max ? () => onChanged(value + 1) : null,
+          color: accentColor,
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(value.toString().padLeft(2, '0'),
-              style: const TextStyle(fontSize: 40, fontWeight: FontWeight.w900, color: Colors.white)),
+          child: Text(
+            value.toString().padLeft(2, '0'),
+            style: const TextStyle(
+              fontSize: 40,
+              fontWeight: FontWeight.w900,
+              color: Colors.white,
+            ),
+          ),
         ),
-        _StepButton(icon: Icons.keyboard_arrow_down, onTap: value > 0 ? () => onChanged(value - 1) : null, color: accentColor),
+        _StepButton(
+          icon: Icons.keyboard_arrow_down,
+          onTap: value > 0 ? () => onChanged(value - 1) : null,
+          color: accentColor,
+        ),
         const SizedBox(height: 4),
-        Text(label, style: TextStyle(fontSize: 11, color: accentColor.withValues(alpha: 0.7), fontWeight: FontWeight.w700, letterSpacing: 1)),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: accentColor.withOpacity(0.7),
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1,
+          ),
+        ),
       ],
     );
   }
@@ -616,19 +861,30 @@ class _StepButton extends StatelessWidget {
   final VoidCallback? onTap;
   final Color color;
 
-  const _StepButton({required this.icon, required this.onTap, this.color = Colors.white});
+  const _StepButton({
+    required this.icon,
+    required this.onTap,
+    this.color = Colors.white,
+  });
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 40, height: 40,
+        width: 40,
+        height: 40,
         decoration: BoxDecoration(
-          color: onTap != null ? color.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.04),
+          color: onTap != null
+              ? color.withOpacity(0.15)
+              : Colors.white.withOpacity(0.04),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: Icon(icon, color: onTap != null ? color : Colors.grey[700], size: 22),
+        child: Icon(
+          icon,
+          color: onTap != null ? color : Colors.grey[700],
+          size: 22,
+        ),
       ),
     );
   }
@@ -636,9 +892,14 @@ class _StepButton extends StatelessWidget {
 
 class _SummaryRow extends StatelessWidget {
   final int rounds;
-  final Duration roundDuration, restDuration;
+  final Duration roundDuration;
+  final Duration restDuration;
 
-  const _SummaryRow({required this.rounds, required this.roundDuration, required this.restDuration});
+  const _SummaryRow({
+    required this.rounds,
+    required this.roundDuration,
+    required this.restDuration,
+  });
 
   String _fmt(Duration d) {
     final m = d.inMinutes;
@@ -648,7 +909,8 @@ class _SummaryRow extends StatelessWidget {
     return '${m}m ${s}s';
   }
 
-  int get _totalSeconds => rounds * roundDuration.inSeconds + (rounds - 1) * restDuration.inSeconds;
+  int get _totalSeconds =>
+      rounds * roundDuration.inSeconds + (rounds - 1) * restDuration.inSeconds;
 
   @override
   Widget build(BuildContext context) {
@@ -657,15 +919,23 @@ class _SummaryRow extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFF1E1E1E),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        border: Border.all(color: Colors.white.withOpacity(0.06)),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _SummaryItem(label: 'ROUNDS', value: '$rounds', icon: Icons.repeat_rounded),
-          _SummaryItem(label: 'ROUND', value: _fmt(roundDuration), icon: Icons.timer),
-          _SummaryItem(label: 'REST', value: restDuration.inSeconds == 0 ? 'None' : _fmt(restDuration), icon: Icons.self_improvement),
-          _SummaryItem(label: 'TOTAL', value: _fmt(Duration(seconds: _totalSeconds)), icon: Icons.av_timer),
+          _SummaryItem(
+              label: 'ROUNDS', value: '$rounds', icon: Icons.repeat_rounded),
+          _SummaryItem(
+              label: 'ROUND', value: _fmt(roundDuration), icon: Icons.timer),
+          _SummaryItem(
+              label: 'REST',
+              value: restDuration.inSeconds == 0 ? 'None' : _fmt(restDuration),
+              icon: Icons.self_improvement),
+          _SummaryItem(
+              label: 'TOTAL',
+              value: _fmt(Duration(seconds: _totalSeconds)),
+              icon: Icons.av_timer),
         ],
       ),
     );
@@ -673,10 +943,12 @@ class _SummaryRow extends StatelessWidget {
 }
 
 class _SummaryItem extends StatelessWidget {
-  final String label, value;
+  final String label;
+  final String value;
   final IconData icon;
 
-  const _SummaryItem({required this.label, required this.value, required this.icon});
+  const _SummaryItem(
+      {required this.label, required this.value, required this.icon});
 
   @override
   Widget build(BuildContext context) {
@@ -684,8 +956,22 @@ class _SummaryItem extends StatelessWidget {
       children: [
         Icon(icon, color: Colors.grey[500], size: 16),
         const SizedBox(height: 4),
-        Text(value, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),
-        Text(label, style: TextStyle(color: Colors.grey[600], fontSize: 10, letterSpacing: 1)),
+        Text(
+          value,
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w800,
+            fontSize: 15,
+          ),
+        ),
+        Text(
+          label,
+          style: TextStyle(
+            color: Colors.grey[600],
+            fontSize: 10,
+            letterSpacing: 1,
+          ),
+        ),
       ],
     );
   }
@@ -696,12 +982,17 @@ class _CircularTimer extends StatelessWidget {
   final Color color;
   final Widget child;
 
-  const _CircularTimer({required this.progress, required this.color, required this.child});
+  const _CircularTimer({
+    required this.progress,
+    required this.color,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 240, height: 240,
+      width: 240,
+      height: 240,
       child: Stack(
         alignment: Alignment.center,
         children: [
@@ -709,7 +1000,7 @@ class _CircularTimer extends StatelessWidget {
             child: CircularProgressIndicator(
               value: progress,
               strokeWidth: 10,
-              backgroundColor: Colors.white.withValues(alpha: 0.08),
+              backgroundColor: Colors.white.withOpacity(0.08),
               valueColor: AlwaysStoppedAnimation<Color>(color),
               strokeCap: StrokeCap.round,
             ),
@@ -722,27 +1013,37 @@ class _CircularTimer extends StatelessWidget {
 }
 
 class _RoundDots extends StatelessWidget {
-  final int total, current;
+  final int total;
+  final int current;
   final Phase phase;
 
-  const _RoundDots({required this.total, required this.current, required this.phase});
+  const _RoundDots(
+      {required this.total, required this.current, required this.phase});
 
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: List.generate(total, (i) {
-        final n = i + 1;
+        final roundNum = i + 1;
         Color color;
-        if (phase == Phase.done || n < current)          color = const Color(0xFF66BB6A);
-        else if (n == current && phase == Phase.round)   color = const Color(0xFFE53935);
-        else if (n == current && phase == Phase.rest)    color = const Color(0xFF00ACC1);
-        else                                             color = Colors.white.withOpacity(0.15);
+        if (phase == Phase.done || roundNum < current) {
+          color = const Color(0xFF66BB6A);
+        } else if (roundNum == current && phase == Phase.round) {
+          color = const Color(0xFFE53935);
+        } else if (roundNum == current && phase == Phase.rest) {
+          color = const Color(0xFF00ACC1);
+        } else {
+          color = Colors.white.withOpacity(0.15);
+        }
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 4),
           width: total > 10 ? 10 : 14,
           height: total > 10 ? 10 : 14,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+          ),
         );
       }),
     );
@@ -755,18 +1056,30 @@ class _CircleButton extends StatelessWidget {
   final VoidCallback onTap;
   final double size;
 
-  const _CircleButton({required this.icon, required this.color, required this.onTap, required this.size});
+  const _CircleButton({
+    required this.icon,
+    required this.color,
+    required this.onTap,
+    required this.size,
+  });
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: size, height: size,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
           color: color,
           shape: BoxShape.circle,
-          boxShadow: [BoxShadow(color: color.withValues(alpha: 0.4), blurRadius: 16, spreadRadius: 2)],
+          boxShadow: [
+            BoxShadow(
+              color: color.withOpacity(0.4),
+              blurRadius: 16,
+              spreadRadius: 2,
+            ),
+          ],
         ),
         child: Icon(icon, color: Colors.white, size: size * 0.5),
       ),
@@ -775,25 +1088,42 @@ class _CircleButton extends StatelessWidget {
 }
 
 class _InfoChip extends StatelessWidget {
-  final String label, value;
+  final String label;
+  final String value;
   final Color color;
 
-  const _InfoChip({required this.label, required this.value, required this.color});
+  const _InfoChip(
+      {required this.label, required this.value, required this.color});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: color.withOpacity(0.12),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
+        border: Border.all(color: color.withOpacity(0.3)),
       ),
       child: Column(
         children: [
-          Text(label, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 1.5)),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.5,
+            ),
+          ),
           const SizedBox(height: 2),
-          Text(value, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+          Text(
+            value,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
         ],
       ),
     );
